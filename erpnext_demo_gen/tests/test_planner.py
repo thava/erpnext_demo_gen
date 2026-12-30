@@ -172,9 +172,23 @@ def plan_for_pack(pack_id, size="medium", seed=1):
 	return pack, make_plan(ctx)
 
 
+def plan_until(end, pack_id="electrical_distributor", size="small", seed=1):
+	"""The plan the smoke tests install when run on the given day."""
+	from erpnext_demo_gen.setup.company import date_range
+
+	pack = load_pack(pack_id)
+	start, end = date_range(end, pack["sizes"][size]["months"])
+	return pack, make_plan(PlanContext(pack, size, seed, "Tamil Nadu", start, end))
+
+
 class TestElectricalPack(UnitTestCase):
 	def setUp(self):
 		self.pack, self.docs = plan_for_pack("electrical_distributor")
+
+	def test_draft_invoice_without_recent_counter_sales(self):
+		# no showroom sale in the last 30 days of this plan
+		_, docs = plan_until(dt.date(2026, 12, 8))
+		self.assertTrue(any(d.doctype == "Sales Invoice" and d.params.get("draft") for d in docs))
 
 	def test_dealer_orders_skip_quotations(self):
 		orders = [d for d in self.docs if d.builder == "sales_order"]
@@ -237,6 +251,34 @@ class TestPaymentMethods(UnitTestCase):
 				self.assertLessEqual(p["clearance_date"], reconciled)
 		self.assertTrue(any(p.get("clearance_date") for p in payments))
 		self.assertTrue(any(p["mode"] != "Cash" and not p["clearance_date"] for p in payments))
+
+	def test_last_sweep_day(self):
+		from erpnext_demo_gen.planner.transactions import last_sweep_day
+
+		monday = dt.date(2026, 12, 21)
+		self.assertEqual(last_sweep_day(monday, 0), monday)
+		self.assertEqual(last_sweep_day(dt.date(2026, 12, 27), 0), monday)
+		self.assertEqual(last_sweep_day(dt.date(2026, 12, 28), 0), dt.date(2026, 12, 28))
+
+	def test_no_transfer_only_when_none_was_due(self):
+		"""On any end date: an account without transfers got its first receipt on or after the
+		last sweep day. verify relies on it (check_banking)."""
+		from erpnext_demo_gen.planner.transactions import last_sweep_day
+
+		without = 0
+		for offset in range(90):
+			end = dt.date(2026, 12, 1) + dt.timedelta(days=offset)
+			pack, docs = plan_until(end)
+			sweep_day = last_sweep_day(end, pack["banking"]["sweep_weekday"])
+			for source in ("collection", "cash"):
+				if any(d.builder == "bank_transfer" and d.params["source"] == source for d in docs):
+					continue
+				without += 1
+				receipts = [
+					d.posting_date for d in docs if d.builder == "receive_payment" and d.params["account"] == source
+				]
+				self.assertTrue(all(day >= sweep_day for day in receipts), (end, source))
+		self.assertTrue(without)  # the range has such dates, e.g. 2026-12-27
 
 	def test_upi_only_for_small_amounts(self):
 		from erpnext_demo_gen.planner.transactions import payment_method

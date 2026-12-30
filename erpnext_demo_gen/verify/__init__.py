@@ -277,7 +277,7 @@ def check_banking(ctx) -> list[Check]:
 	from erpnext.accounts.utils import get_balance_on
 
 	from erpnext_demo_gen.packs import load_pack
-	from erpnext_demo_gen.planner.transactions import planned_mode_names, reconciled_until
+	from erpnext_demo_gen.planner.transactions import last_sweep_day, planned_mode_names, reconciled_until
 
 	banking = ctx.run.params.get("banking") or {}
 	accounts = banking.get("accounts")
@@ -320,24 +320,27 @@ def check_banking(ctx) -> list[Check]:
 	cleared = sum(1 for p in bank if p.clearance_date)
 	consistent = Check(
 		"bank payments use the demo bank accounts and clear consistently",
-		bool(not wrong and cleared and cleared < len(bank)),
+		# all may be cleared: early in a month there may be no bank payment since the reconciliation
+		bool(not wrong and cleared),
 		", ".join(wrong[:5]) or f"{cleared} cleared, {len(bank) - cleared} not yet (reconciled up to {reconciled})",
 	)
 
-	# weekly transfers: what is left is only what came in since the last one
+	# weekly transfers: what is left is only what came in since the last one. Without any
+	# transfer, that is what came in since the last sweep day: nothing was due before it
 	transfers = [p for p in payments if p.payment_type == "Internal Transfer"]
 	cash = frappe.get_cached_value("Company", ctx.company, "default_cash_account")
+	sweep_day = last_sweep_day(to_date(ctx.end), pack["banking"]["sweep_weekday"])
 	left = []
 	for label, ledger in (("collection", accounts["collection"]["ledger"]), ("cash", cash)):
-		last = max((p.posting_date for p in transfers if p.paid_from == ledger), default=None)
+		last = max((p.posting_date for p in transfers if p.paid_from == ledger), default=sweep_day)
 		balance = get_balance_on(account=ledger, date=ctx.end, company=ctx.company)
 		since = frappe.db.sql(
 			"""select coalesce(sum(debit - credit), 0) from `tabGL Entry`
 			where account = %s and is_cancelled = 0 and posting_date >= %s and posting_date <= %s
 			and not (voucher_type = 'Payment Entry' and voucher_no in %s)""",
-			(ledger, last or ctx.start, ctx.end, tuple(p.name for p in transfers) or ("",)),
+			(ledger, last, ctx.end, tuple(p.name for p in transfers) or ("",)),
 		)[0][0]
-		if not last or abs(balance - since) > 1:
+		if abs(balance - since) > 1:
 			left.append(f"{label}: balance {balance:,.2f}, received since last transfer {since:,.2f}")
 	swept = Check(
 		"collection account and cash moved to the main account weekly",

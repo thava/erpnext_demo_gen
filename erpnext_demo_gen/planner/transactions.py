@@ -277,6 +277,7 @@ def plan_counter_sales(ctx, tl, rng, channel, dates, pick_customer, pick_lines, 
 
 	n = len(sales)
 	recent = [s for s in sales if days_between(s["date"], ctx.end_date) <= 30]
+	recent = recent or sorted(sales, key=lambda s: s["date"])[-1:]  # a quiet last month still leaves a draft
 	for s in rng.sample(recent, min(len(recent), max(1, round(rates["left_in_draft"] * n)))):
 		s["draft"] = True
 	# Cancellations happen on dealer invoices (plan_delivery): cancelling a stock-moving
@@ -463,6 +464,11 @@ def plan_delivery(ctx, tl, rng, so_key, dn_date, lines, fraction, items, days):
 def reconciled_until(end: date) -> date:
 	"""The books are reconciled with the bank up to the end of the previous month."""
 	return end.replace(day=1) - timedelta(days=1)
+
+
+def last_sweep_day(end: date, weekday: int) -> date:
+	"""The latest weekly transfer day up to the end date (weekday: banking.sweep_weekday)."""
+	return end - timedelta(days=(end.weekday() - weekday) % 7)
 
 
 def counter_modes(pack: dict | None = None) -> tuple[str, ...]:
