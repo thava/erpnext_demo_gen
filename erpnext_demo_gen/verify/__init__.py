@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import frappe
 from frappe.utils import flt
 
+from erpnext_demo_gen.compat import get_company_account
 from erpnext_demo_gen.dates import to_date
 from erpnext_demo_gen.registry import DONE_STATES, Run
 
@@ -328,7 +329,7 @@ def check_banking(ctx) -> list[Check]:
 	# weekly transfers: what is left is only what came in since the last one. Without any
 	# transfer, that is what came in since the last sweep day: nothing was due before it
 	transfers = [p for p in payments if p.payment_type == "Internal Transfer"]
-	cash = frappe.get_cached_value("Company", ctx.company, "default_cash_account")
+	cash = get_company_account(ctx.company, "default_cash_account")
 	sweep_day = last_sweep_day(to_date(ctx.end), pack["banking"]["sweep_weekday"])
 	left = []
 	for label, ledger in (("collection", accounts["collection"]["ledger"]), ("cash", cash)):

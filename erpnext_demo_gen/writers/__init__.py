@@ -16,6 +16,7 @@ from datetime import date
 
 import frappe
 
+from erpnext_demo_gen.compat import get_company_account
 from erpnext_demo_gen.dates import to_date
 from erpnext_demo_gen.planner import PlannedDoc
 from erpnext_demo_gen.registry import Run
@@ -68,8 +69,8 @@ class WriteContext:
 			**locale.writer_context(run, company),
 			bank_account=(run.params.get("banking") or {}).get("bank_account", ""),
 			bank_ledger=(run.params.get("banking") or {}).get("bank_ledger")
-			or frappe.get_cached_value("Company", company, "default_bank_account"),
-			cash_account=frappe.get_cached_value("Company", company, "default_cash_account"),
+			or get_company_account(company, "default_bank_account"),
+			cash_account=get_company_account(company, "default_cash_account"),
 			accounts=(run.params.get("banking") or {}).get("accounts") or {},
 		)
 

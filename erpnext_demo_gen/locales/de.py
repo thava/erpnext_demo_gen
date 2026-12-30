@@ -236,17 +236,19 @@ class DELocale(Locale):
 		"""
 		import frappe
 
+		from erpnext_demo_gen.compat import get_company_account, set_company_account
+
 		unregistered = run.params.get("registration") == "unregistered"
 		fixed = {}
 		for field, (wrong, right) in DEFAULT_FIXES.items():
 			if unregistered and field == "default_income_account":
 				continue
-			current = frappe.db.get_value("Company", company, field)
+			current = get_company_account(company, field)
 			if current and frappe.db.get_value("Account", current, "account_name") != wrong:
 				continue
 			account = frappe.db.get_value("Account", {"company": company, "account_name": right, "is_group": 0})
 			if account:
-				frappe.db.set_value("Company", company, field, account)
+				set_company_account(company, field, account)
 				fixed[field] = account
 
 		def template(doctype, title):

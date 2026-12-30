@@ -19,6 +19,7 @@ from collections import defaultdict
 import frappe
 from frappe.exceptions import LinkExistsError
 
+from erpnext_demo_gen.compat import set_company_account
 from erpnext_demo_gen.jobs import inline_jobs
 from erpnext_demo_gen.registry import Run
 from erpnext_demo_gen.setup.tax_templates import delete_template_rows
@@ -116,7 +117,7 @@ def restore_banking(run: Run, company: str):
 	if not (company and frappe.db.exists("Company", company)):
 		return
 	if banking.get("set_default_bank"):
-		frappe.db.set_value("Company", company, "default_bank_account", banking.get("previous_default_bank"))
+		set_company_account(company, "default_bank_account", banking.get("previous_default_bank"))
 	for mode in banking.get("modes_added") or []:
 		frappe.db.delete("Mode of Payment Account", {"parent": mode, "company": company})
 	frappe.db.commit()

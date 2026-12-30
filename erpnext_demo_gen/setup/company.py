@@ -23,6 +23,7 @@ import frappe
 from frappe.utils import add_days, add_months
 
 from erpnext_demo_gen import naming
+from erpnext_demo_gen.compat import get_company_account, set_company_account
 from erpnext_demo_gen.dates import to_date
 from erpnext_demo_gen.locales import get_locale
 from erpnext_demo_gen.registry import Run
@@ -289,7 +290,7 @@ def setup_banking(run: Run, company: str, abbr: str, pack: dict):
 		accounts[role] = {"ledger": ledger, "bank_account": bank_account}
 
 	main, collection = accounts["main"]["ledger"], accounts["collection"]["ledger"]
-	cash = frappe.get_cached_value("Company", company, "default_cash_account")
+	cash = get_company_account(company, "default_cash_account")
 	# which ledger each mode posts to in this company
 	targets = {"Cash": cash, **dict.fromkeys(BANK_MODES, main)}
 	for mode in sorted(planned_mode_names(cfg, locale.counter_modes)):
@@ -304,9 +305,9 @@ def setup_banking(run: Run, company: str, abbr: str, pack: dict):
 
 	# Record every change, so uninstall can undo it in a company that stays (wizard mode).
 	banking.update(accounts=accounts, bank_ledger=main, bank_account=accounts["main"]["bank_account"])
-	previous = frappe.db.get_value("Company", company, "default_bank_account")
+	previous = get_company_account(company, "default_bank_account")
 	if not previous:
-		frappe.db.set_value("Company", company, "default_bank_account", main)
+		set_company_account(company, "default_bank_account", main)
 		banking.update(set_default_bank=True, previous_default_bank=None)
 	for mode, account in targets.items():
 		if not frappe.db.exists("Mode of Payment", mode):
