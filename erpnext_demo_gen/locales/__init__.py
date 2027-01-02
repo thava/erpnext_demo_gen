@@ -132,8 +132,22 @@ class Locale:
 		tax_id = frappe.db.get_value("Company", company, "tax_id")
 		return [f"Tax ID {tax_id}"] if tax_id else []
 
-	def setup_taxes(self, run, company: str, abbr: str, pack: dict):
-		"""Tax set-up beyond what ERPNext and the country's app create with the company."""
+	def setup_taxes(self, run, company: str, pack: dict):
+		"""Tax set-up beyond what ERPNext and the country's app create with the company.
+
+		One function per combination of country and registration: accounts, tax templates,
+		rates, and the defaults that a document typed by hand starts with.
+		"""
+		if run.params.get("registration") == "unregistered":
+			self.setup_unregistered(run, company, pack)
+		else:
+			self.setup_registered(run, company, pack)
+
+	def setup_registered(self, run, company: str, pack: dict):
+		raise NotImplementedError
+
+	def setup_unregistered(self, run, company: str, pack: dict):
+		raise NotImplementedError
 
 	def bank_account_fields(self, rng: random.Random, bank: dict) -> dict:
 		"""Made-up account number and branch code of a demo Bank Account."""

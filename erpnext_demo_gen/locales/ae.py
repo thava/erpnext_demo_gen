@@ -175,31 +175,35 @@ class AELocale(Locale):
 		number = iban(rng, bank["bank_code"])
 		return {"iban": number, "bank_account_no": number[-16:], "branch_code": bank["swift"]}
 
-	def setup_taxes(self, run, company: str, abbr: str, pack: dict):
+	def setup_unregistered(self, run, company: str, pack: dict):
+		"""The not-recoverable account and templates; no UAE VAT Settings."""
+		import frappe
+
+		from erpnext_demo_gen.setup.tax_templates import ensure_not_recoverable
+
+		ensure_not_recoverable(
+			run,
+			company,
+			account_name="VAT Not Recoverable",
+			parents=("Indirect Expenses",),
+			purchase_title="UAE VAT 5% (not recoverable)",
+			description="VAT paid, not recoverable (not registered for VAT)",
+			default_rate=5,
+			no_tax_title="No VAT (not registered)",
+			no_tax_category="Charges No VAT",
+		)
+		frappe.db.commit()
+
+	def setup_registered(self, run, company: str, pack: dict):
 		"""Make ERPNext's 5% VAT templates the company's defaults.
 
 		ERPNext creates "UAE VAT 5%" templates (and excise and zero-rate ones) with the
 		company; this sets the 5% ones as defaults and lists their account in UAE VAT
-		Settings. Unregistered: none of that; the not-recoverable account and templates
-		instead.
+		Settings.
 		"""
 		import frappe
 
-		if run.params.get("registration") == "unregistered":
-			from erpnext_demo_gen.setup.tax_templates import ensure_not_recoverable
-
-			ensure_not_recoverable(
-				run,
-				company,
-				account_name="VAT Not Recoverable",
-				parents=("Indirect Expenses",),
-				purchase_title="UAE VAT 5% (not recoverable)",
-				description="VAT paid, not recoverable (not registered for VAT)",
-				default_rate=5,
-				no_tax_title="No VAT (not registered)",
-			)
-			frappe.db.commit()
-			return
+		from erpnext_demo_gen.setup.tax_templates import make_default
 
 		templates = {}
 		for doctype in ("Sales Taxes and Charges Template", "Purchase Taxes and Charges Template"):
@@ -207,9 +211,7 @@ class AELocale(Locale):
 			if not name:
 				frappe.throw(f"{doctype} 'UAE VAT 5%' was not created for {company}")
 			templates[doctype] = name
-			for other in frappe.get_all(doctype, filters={"company": company, "is_default": 1, "name": ["!=", name]}, pluck="name"):
-				frappe.db.set_value(doctype, other, "is_default", 0)
-			frappe.db.set_value(doctype, name, "is_default", 1)
+			make_default(run, doctype, name, company)
 		accounts = sorted(
 			{
 				t.account_head

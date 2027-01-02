@@ -173,19 +173,16 @@ class IndiaLocale(Locale):
 
 		return date(fy_start.year + 1, 3, 31)
 
-	def setup_taxes(self, run, company: str, abbr: str, pack: dict):
-		"""GST set-up beyond what india_compliance creates with the company.
+	def setup_registered(self, run, company: str, pack: dict):
+		"""india_compliance creates the GST accounts and templates with the company."""
+		self._show_registration(run, company)
+		self._enable_sez(run, pack)
 
-		    --unregistered    the not-recoverable account and templates (no input tax credit)
-		    SEZ customers     GST Settings' SEZ switch (_enable_sez)
-		"""
+	def setup_unregistered(self, run, company: str, pack: dict):
+		"""The not-recoverable account and templates (no input tax credit)."""
 		from erpnext_demo_gen.setup.tax_templates import ensure_no_itc_templates
 
-		if run.params.get("registration") == "unregistered":
-			ensure_no_itc_templates(run, company)
-		else:
-			self._show_registration(run, company)
-		self._enable_sez(run, pack)
+		ensure_no_itc_templates(run, company)
 
 	def registration_lines(self, run, company: str) -> list[str]:
 		import frappe
@@ -222,11 +219,11 @@ class IndiaLocale(Locale):
 
 		india_compliance refuses SEZ customers' orders without it, and a real business with
 		SEZ customers would have it on. It is site-wide, so the previous value is recorded and
-		uninstall restores it. Not needed with --unregistered (no SEZ customers are planned).
+		uninstall restores it.
 		"""
 		import frappe
 
-		if not pack["behavior"]["gst_categories"].get("sez") or run.params.get("registration") == "unregistered":
+		if not pack["behavior"]["gst_categories"].get("sez"):
 			return
 		if "gst_settings" in run.params:
 			return  # recorded on a previous attempt
@@ -267,7 +264,7 @@ class IndiaLocale(Locale):
 		return {
 			"territory": "India" if frappe.db.exists("Territory", "India") else get_root_of("Territory"),
 			"tax_templates": templates,
-			"locale_data": {"no_itc_template": not_recoverable.get("purchase")},
+			"locale_data": {"not_recoverable": not_recoverable},
 		}
 
 	def party_fields(self, p, w) -> dict:
@@ -302,8 +299,7 @@ class IndiaLocale(Locale):
 		"""Pick the not-recoverable purchase template for an unregistered company.
 
 		    registered company      keeps what ERPNext and india_compliance pick
-		    unregistered company    india_compliance turns off all GST handling, so nothing
-		                            picks a template; select the no-ITC one, as the user would:
+		    unregistered company    india_compliance turns off all GST handling:
 		                              registered supplier   -> GST on the not-recoverable account
 		                              unregistered supplier -> no GST
 		"""
@@ -311,9 +307,8 @@ class IndiaLocale(Locale):
 			return
 		import frappe
 
-		gstin = frappe.db.get_value("Supplier", doc.supplier, "gstin")
-		if gstin:
-			doc.taxes_and_charges = w.locale_data["no_itc_template"]
+		registered = frappe.db.get_value("Supplier", doc.supplier, "gstin")
+		doc.taxes_and_charges = w.locale_data["not_recoverable"]["purchase" if registered else "no_tax_purchase"]
 
 	# ---------------------------------------------------------- install parameters
 	required_apps = ("erpnext", "india_compliance")

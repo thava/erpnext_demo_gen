@@ -74,6 +74,7 @@ def verify_run(run: Run) -> list[Check]:
 		check_stock,
 		check_no_pending_reposts,
 		check_taxes,
+		check_typed_documents,
 		check_registry,
 		check_coverage,
 		check_reports,
@@ -203,6 +204,66 @@ def check_taxes(ctx) -> list[Check]:
 	from erpnext_demo_gen.packs import load_pack
 
 	return get_locale(load_pack(ctx.run.params.pack)).tax_checks(ctx)
+
+
+def check_typed_documents(ctx) -> list[Check]:
+	"""A document typed by hand gets the same tax rate as the demo's own.
+
+	The demo fills its tax rows itself, so the other checks say nothing about the defaults
+	that a user gets. So some are typed again and compared:
+
+	    registered      the last invoice and the last bill with tax
+	    unregistered    the last invoice, which has no tax; the last bill with tax, and the
+	                    last one of a supplier that charges none
+	"""
+	unregistered = ctx.run.params.get("registration") == "unregistered"
+	checks = []
+	for doctype, tax in (
+		("Sales Invoice", ["=" if unregistered else ">", 0]),
+		("Purchase Invoice", [">", 0]),
+		*([("Purchase Invoice", ["=", 0])] if unregistered else []),
+	):
+		filters = {"company": ctx.company, "docstatus": 1, "is_return": 0, "total_taxes_and_charges": tax}
+		name = frappe.db.get_value(doctype, filters, order_by="posting_date desc, name desc")
+		if not name:
+			continue
+		old = frappe.get_doc(doctype, name)
+		new = _type_again(old)
+		rates = [flt(100 * d.total_taxes_and_charges / d.net_total, 2) for d in (old, new)]
+		checks.append(
+			Check(
+				f"a new {doctype} gets the right tax",
+				abs(rates[0] - rates[1]) <= 0.1,
+				f"{rates[1]:g}% when typed again, {rates[0]:g}% on {name}",
+			)
+		)
+	return checks
+
+
+def _type_again(old):
+	"""Build a document like the desk does: party, tax template, items. Nothing is saved."""
+	from erpnext.accounts.party import get_party_details
+
+	from erpnext_demo_gen.compat import append_template_taxes
+
+	party_type = "Customer" if old.doctype == "Sales Invoice" else "Supplier"
+	party = old.get(party_type.lower())
+	new = frappe.new_doc(old.doctype)
+	new.update({"company": old.company, party_type.lower(): party, "posting_date": old.posting_date})
+	new.update(
+		get_party_details(party, party_type=party_type, company=old.company, doctype=old.doctype, posting_date=old.posting_date)
+	)
+	if not new.taxes_and_charges:  # no Tax Rule for this party: the company's default template
+		master = new.meta.get_field("taxes_and_charges").options
+		new.taxes_and_charges = frappe.db.get_value(master, {"company": old.company, "is_default": 1})
+	new.set("taxes", [])
+	append_template_taxes(new)
+	for row in old.items:
+		item = new.append("items", {"item_code": row.item_code, "qty": row.qty, "warehouse": row.warehouse})
+		new.process_item_selection(item.idx)
+		item.update({"price_list_rate": row.net_rate, "rate": row.net_rate, "discount_percentage": 0, "discount_amount": 0})
+	new.calculate_taxes_and_totals()
+	return new
 
 
 def check_registry(ctx) -> list[Check]:

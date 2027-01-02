@@ -125,7 +125,7 @@ def setup_company(run: Run, pack: dict) -> str:
 		ensure_fiscal_year(run, fy_start, company, locale)
 
 	ensure_price_lists(run, company)
-	locale.setup_taxes(run, company, abbr, pack)  # India: no-ITC templates (--unregistered), SEZ switch
+	locale.setup_taxes(run, company, pack)  # one set-up for a registered business, one for an unregistered
 	setup_banking(run, company, abbr, pack)
 	if not params.use_wizard_company:  # the user's own company keeps its own text
 		lines = locale.registration_lines(run, company)

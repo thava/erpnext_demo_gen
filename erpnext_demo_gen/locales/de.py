@@ -5,9 +5,10 @@ A VAT-registered German trading business (GmbH) in ERPNext's own German set-up
 
     chart       SKR04, the DATEV chart most GmbHs use; ERPNext creates its tax
                 templates with the company
-    sales       "Lieferung oder sonstige Leistung im Inland": rows for Umsatzsteuer 19 %
-                and 7 % at rate 0; each item's Item Tax Template ("19 %", "7 %") sets
-                the rate, so one invoice can mix both rates
+    sales       "Lieferung oder sonstige Leistung im Inland": a row for the account
+                Umsatzsteuer 19 % and one for Umsatzsteuer 7 %; each item's Item Tax
+                Template ("19 %", "7 %") sets the rate, so one invoice can mix both rates;
+                an item without one inherits "19 %" from the top item group
     purchases   "Lieferung aus dem Inland": Abziehbare Vorsteuer 19 % / 7 % the same
                 way; input VAT is fully deductible
     prices      consumer prices include VAT (Preisangabenverordnung)
@@ -223,33 +224,16 @@ class DELocale(Locale):
 		number = iban(rng, bank["blz"])
 		return {"iban": number, "bank_account_no": number[-10:], "branch_code": bank["bic"]}
 
-	def setup_taxes(self, run, company: str, abbr: str, pack: dict):
-		"""Fix the company defaults ERPNext picks wrongly from SKR04; remember the templates.
+	def setup_registered(self, run, company: str, pack: dict):
+		"""Output VAT on sales, input VAT deducted on purchases, with ERPNext's own templates.
 
-		ERPNext creates the SKR04 tax templates with the company, but takes the first account
-		of each type as a default (e.g. income to 4185, the Kleinunternehmer account). Each
-		default is corrected only while it is still that wrong pick, so a user's own choice
-		stays. Then the templates and VAT accounts are recorded for the writers.
-
-		A Kleinunternehmer keeps the 4185 income pick (it is right for them) and gets the
-		non-deductible set-up and the § 19 note.
+		    company defaults    the usual SKR04 ledgers
+		    tax templates       "Inland", with the rates 19 and 7
+		    items               "19 %" or "7 %"; the default is "19 %"
 		"""
 		import frappe
 
-		from erpnext_demo_gen.compat import get_company_account, set_company_account
-
-		unregistered = run.params.get("registration") == "unregistered"
-		fixed = {}
-		for field, (wrong, right) in DEFAULT_FIXES.items():
-			if unregistered and field == "default_income_account":
-				continue
-			current = get_company_account(company, field)
-			if current and frappe.db.get_value("Account", current, "account_name") != wrong:
-				continue
-			account = frappe.db.get_value("Account", {"company": company, "account_name": right, "is_group": 0})
-			if account:
-				set_company_account(company, field, account)
-				fixed[field] = account
+		from erpnext_demo_gen.setup.tax_templates import turn_off_item_tax_rows
 
 		def template(doctype, title):
 			name = frappe.db.get_value(doctype, {"company": company, "title": title})
@@ -259,30 +243,31 @@ class DELocale(Locale):
 
 		sales = template("Sales Taxes and Charges Template", SALES_TEMPLATE)
 		purchase = template("Purchase Taxes and Charges Template", PURCHASE_TEMPLATE)
-
-		def accounts(doctype, parent):
-			rows = frappe.get_all(doctype, filters={"parent": parent, "parenttype": f"{doctype} Template"}, pluck="account_head")
-			return sorted(set(rows))
-
-		run.update_params(
-			de_vat={
-				"sales": sales,
-				"purchase": purchase,
-				"output_accounts": accounts("Sales Taxes and Charges", sales),
-				"input_accounts": accounts("Purchase Taxes and Charges", purchase),
-				"item_templates": {cls: template("Item Tax Template", title) for cls, title in ITEM_TEMPLATES.items()},
-				"defaults_fixed": fixed,
-			}
-		)
-		if unregistered:
-			self._setup_kleinunternehmer(run, company)
+		items = {cls: template("Item Tax Template", title) for cls, title in ITEM_TEMPLATES.items()}
+		run.update_params(de_vat={"sales": sales, "purchase": purchase, "item_templates": items})
+		self._fix_company_defaults(company, DEFAULT_FIXES)
+		self._set_default_rates(run, items["standard"], sales, purchase)
+		turn_off_item_tax_rows(run)
 		frappe.db.commit()
 
-	def _setup_kleinunternehmer(self, run, company: str):
+	def setup_unregistered(self, run, company: str, pack: dict):
+		"""Kleinunternehmer (§ 19 UStG): no VAT on sales, VAT on purchases is a cost.
+
+		    company defaults    the usual SKR04 ledgers; income stays at ERPNext's pick, 4185,
+		                        which is the right one here
+		    sales               a template without rows, and the § 19 note
+		    purchases           a template with one row, 19 %, not deductible
+		    items               only the 7 % ones (coffee) have an Item Tax Template
+		"""
 		import frappe
 
-		from erpnext_demo_gen.setup.tax_templates import ensure_not_recoverable
+		from erpnext_demo_gen.setup.tax_templates import (
+			change,
+			ensure_not_recoverable,
+			turn_off_item_tax_rows,
+		)
 
+		vat = pack["vat"]
 		ensure_not_recoverable(
 			run,
 			company,
@@ -290,9 +275,8 @@ class DELocale(Locale):
 			parents=("7 - sonstige betriebliche Aufwendungen",),
 			purchase_title="Lieferung aus dem Inland (Vorsteuer nicht abziehbar)",
 			description="Vorsteuer, nicht abziehbar (§ 19 UStG)",
-			default_rate=19,
-			item_templates={cls: (f"{title} (nicht abziehbar)", float(title.split()[0])) for cls, title in ITEM_TEMPLATES.items()},
-			tax_category="Vorsteuer nicht abziehbar",
+			default_rate=vat["standard"],
+			item_templates={"reduced": (f"{vat['reduced']} % (nicht abziehbar)", vat["reduced"])},
 			no_tax_title="Kleinunternehmer (keine Umsatzsteuer)",
 		)
 		terms = KLEINUNTERNEHMER_TERMS
@@ -307,6 +291,47 @@ class DELocale(Locale):
 		if not income:
 			frappe.throw(f"Account {KLEINUNTERNEHMER_INCOME!r} not found for {company} (needs the {CHART} chart)")
 		run.update_params(kleinunternehmer={"terms": terms, "income_account": income})
+		self._fix_company_defaults(company, {k: v for k, v in DEFAULT_FIXES.items() if k != "default_income_account"})
+		change(run, "Company", company, "default_selling_terms", terms)
+		turn_off_item_tax_rows(run)
+		frappe.db.commit()
+
+	@staticmethod
+	def _fix_company_defaults(company: str, fixes: dict):
+		"""Set the usual ledgers where ERPNext took the first SKR04 account of a type.
+
+		A default is changed only while it is still that pick, so a user's own choice stays.
+		"""
+		import frappe
+
+		from erpnext_demo_gen.compat import get_company_account, set_company_account
+
+		for field, (wrong, right) in fixes.items():
+			current = get_company_account(company, field)
+			if current and frappe.db.get_value("Account", current, "account_name") != wrong:
+				continue
+			account = frappe.db.get_value("Account", {"company": company, "account_name": right, "is_group": 0})
+			if account:
+				set_company_account(company, field, account)
+
+	def _set_default_rates(self, run, default_item_template: str, *templates: str):
+		"""Rates in the default tax templates, and a default Item Tax Template for every item.
+
+		    default templates    each row gets its account's rate: 19 and 7
+		    top item group       Item Tax Template "19 %"; items without one inherit it
+
+		They belong together: an item template marks the other rate as not applicable. An item
+		without any would be charged both rates, 26 %.
+		"""
+		import frappe
+		from frappe.utils.nestedset import get_root_of
+
+		from erpnext_demo_gen.setup.tax_templates import change, ensure_group_item_tax
+
+		ensure_group_item_tax(run, get_root_of("Item Group"), default_item_template)
+		for doctype in ("Sales Taxes and Charges", "Purchase Taxes and Charges"):
+			for row in frappe.get_all(doctype, filters={"parent": ["in", templates]}, fields=["name", "account_head"]):
+				change(run, doctype, row.name, "rate", frappe.db.get_value("Account", row.account_head, "tax_rate"))
 
 	# ---------------------------------------------------------- writing documents
 	def writer_context(self, run, company: str) -> dict:
@@ -344,14 +369,11 @@ class DELocale(Locale):
 	def item_fields(self, p, w) -> dict:
 		"""The item's Item Tax Template, which sets its VAT rate ("19 %" or "7 %").
 
-		A Kleinunternehmer's items carry only the non-deductible template, under a tax
-		category that only purchases use: purchase lines get the rate, sales lines none.
+		For a Kleinunternehmer only the 7 % items have one; 19 % is the rate of the purchase
+		template. Sales have no tax row, so it has no effect there.
 		"""
-		vat_class = p.get("vat_class") or "standard"
-		if not w.tax_registered:
-			nr = w.locale_data["not_recoverable"]
-			return {"taxes": [{"item_tax_template": nr["items"][vat_class], "tax_category": nr["tax_category"]}]}
-		template = w.tax_templates.get(vat_class)
+		templates = w.tax_templates if w.tax_registered else w.locale_data["not_recoverable"]["items"]
+		template = templates.get(p.get("vat_class") or "standard")
 		return {"taxes": [{"item_tax_template": template}]} if template else {}
 
 	def item_defaults(self, p, w) -> dict:
@@ -365,9 +387,7 @@ class DELocale(Locale):
 			return
 		# every supplier charges VAT (an USt-IdNr. is only needed for EU trade; Kleinunternehmer
 		# suppliers are out of scope), which a Kleinunternehmer cannot deduct
-		nr = w.locale_data["not_recoverable"]
-		doc.tax_category = nr["tax_category"]  # picks the items' non-deductible rates
-		self._fill(doc, nr["purchase"])
+		self._fill(doc, w.locale_data["not_recoverable"]["purchase"])
 
 	def sales_taxes(self, doc, w):
 		if w.tax_registered:
@@ -383,10 +403,8 @@ class DELocale(Locale):
 	def _fill(doc, template: str):
 		"""Set the template and its rows before the first save.
 
-		ERPNext adds tax rows only to a document that has none. Left to itself, with "Automatically
-		add Taxes and Charges from Item Tax Template" on (its default), it would also add a row
-		for every account of the item's template: input VAT, EU and reverse-charge accounts,
-		each at 19%.
+		ERPNext adds tax rows only to a document that has none, and with the setting turned off
+		in turn_off_item_tax_rows it adds none at all.
 		"""
 		doc.taxes_and_charges = template
 		doc.set("taxes", [])
@@ -483,6 +501,9 @@ class DELocale(Locale):
 		rate_of = {}
 		for t in templates:  # the template's rate is its highest row (19 % or 7 %)
 			rate_of[t.parent] = max(rate_of.get(t.parent, 0), flt(t.tax_rate))
+		unregistered = ctx.run.params.get("registration") == "unregistered"
+		if unregistered:  # an item without a template gets the rate of the purchase template
+			rate_of[""] = 19
 
 		def rate_mismatches(doctype):
 			rows = frappe.db.sql(
@@ -501,7 +522,7 @@ class DELocale(Locale):
 			untaxed = [n for n in expected if not actual[n]]
 			return len(expected), wrong, untaxed, sum(actual.values())
 
-		if ctx.run.params.get("registration") == "unregistered":  # Kleinunternehmer; no UStVA
+		if unregistered:  # Kleinunternehmer; no UStVA
 			count, wrong, _, _ = rate_mismatches("Purchase Invoice")  # unregistered suppliers: rate 0
 			no_note = frappe.db.sql_list(
 				"""select name from `tabSales Invoice` where company=%s and docstatus=1

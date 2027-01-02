@@ -17,6 +17,7 @@ TEMPLATE_TABLES = (
 	("Purchase Taxes and Charges Template", "Purchase Taxes and Charges"),
 	("Item Tax Template", "Item Tax Template Detail"),
 )
+ITEM_TAX_ROWS = "add_taxes_from_item_tax_template"  # field of Accounts Settings
 
 
 def delete_template_rows(company: str):
@@ -41,6 +42,84 @@ def purge_orphans(abbr: str) -> int:
 			removed += frappe.db.count(child_doctype, {"parenttype": parent_doctype, "parent": parent})
 			frappe.db.delete(child_doctype, {"parenttype": parent_doctype, "parent": parent})
 	return removed
+
+
+def get_item_tax_rows() -> list:
+	"""Accounts Settings' "Automatically add Taxes and Charges from Item Tax Template".
+
+	The server reads the setting, the desk reads the default of the same name, which is
+	missing until somebody changes the setting.
+	"""
+	return [frappe.db.get_single_value("Accounts Settings", ITEM_TAX_ROWS), frappe.db.get_default(ITEM_TAX_ROWS)]
+
+
+def set_item_tax_rows(setting, default):
+	frappe.db.set_single_value("Accounts Settings", ITEM_TAX_ROWS, setting)
+	if default is None:
+		frappe.defaults.clear_default(ITEM_TAX_ROWS, parent="__default")
+	else:
+		frappe.db.set_default(ITEM_TAX_ROWS, default)
+
+
+def turn_off_item_tax_rows(run):
+	"""Let Item Tax Templates only set rates, and not add tax rows of their own.
+
+	The document's tax template picks the accounts, an item's template the rate. With the
+	setting on (ERPNext's default), a new document gets the rows of the item templates, and
+	the document's own template is ignored:
+
+	    Germany    "19 %" lists 13 accounts for every kind of trade, 7 of them with a rate
+	               armchair, 500              7 x 95 = 665 tax instead of 95
+	    US         "TX Exempt - Food" lists its accounts with 0
+	               paper, 45 and coffee, 14   no tax at all instead of 3.71 on the paper
+
+	India Compliance turns it off for the same reason. It is site-wide, so the previous
+	value is recorded and uninstall restores it.
+	"""
+	if "item_tax_rows" in run.params:
+		return  # recorded on a previous attempt
+	run.update_params(item_tax_rows=get_item_tax_rows())
+	set_item_tax_rows(0, 0)
+
+
+def change(run, doctype: str, name: str, field: str, value):
+	"""Change a field of a record that the demo did not create; uninstall puts the old value back."""
+	before = frappe.db.get_value(doctype, name, field)
+	if before == value:
+		return
+	run.update_params(changed_fields=[*(run.params.get("changed_fields") or []), [doctype, name, field, before]])
+	frappe.db.set_value(doctype, name, field, value)
+
+
+def restore_changed(run):
+	"""Undo every change(), the last one first. Records deleted in the meantime are skipped."""
+	for doctype, name, field, before in reversed(run.params.get("changed_fields") or []):
+		if frappe.db.exists(doctype, name):
+			frappe.db.set_value(doctype, name, field, before)
+
+
+def ensure_group_item_tax(run, group: str, item_tax_template: str):
+	"""Give an item group an Item Tax Template; ERPNext uses it for all items below without their own."""
+	doc = frappe.get_doc("Item Group", group)
+	if not any(row.item_tax_template == item_tax_template for row in doc.taxes):
+		doc.append("taxes", {"item_tax_template": item_tax_template})
+		doc.save(ignore_permissions=True)
+		run.update_params(group_item_tax=[group, item_tax_template])
+
+
+def remove_group_item_tax(run):
+	group, item_tax_template = run.params.get("group_item_tax") or (None, None)
+	if group and frappe.db.exists("Item Group", group):
+		doc = frappe.get_doc("Item Group", group)
+		doc.taxes = [row for row in doc.taxes if row.item_tax_template != item_tax_template]
+		doc.save(ignore_permissions=True)
+
+
+def make_default(run, doctype: str, name: str, company: str):
+	"""Make a tax template the company's default, which a new document starts with."""
+	for other in frappe.get_all(doctype, filters={"company": company, "is_default": 1, "name": ["!=", name]}, pluck="name"):
+		change(run, doctype, other, "is_default", 0)
+	change(run, doctype, name, "is_default", 1)
 
 
 def gst_fields(doc, rate: float = 0):
@@ -68,9 +147,9 @@ def ensure_not_recoverable(
 	purchase_title: str,
 	description: str,
 	default_rate: float,
+	no_tax_title: str,
+	no_tax_category: str | None = None,
 	item_templates: dict | None = None,
-	tax_category: str | None = None,
-	no_tax_title: str | None = None,
 ) -> dict:
 	"""Accounts and templates for a business not registered for tax (--unregistered).
 
@@ -82,18 +161,22 @@ def ensure_not_recoverable(
 	              stock items      -> the tax goes into their cost (stock value, then COGS)
 	              non-stock items  -> ERPNext makes the row "Total" (nothing to value), so
 	                                  the tax is an expense when bought
-	    items     optional Item Tax Templates {key: (title, rate)} that give the account each
-	              item's own rate (India's GST slabs, Germany's 19 % / 7 %); with
-	              tax_category, only purchases (which carry that category) pick them, so
-	              sales lines never get a rate
-	    no tax    optional empty sales and purchase templates: picking one stops ERPNext
-	              from applying the company's default (VAT) template
+	    items     optional Item Tax Templates {key: (title, rate)} for items with a rate of
+	              their own (India's GST slabs, Germany's 7 %)
+	    no tax    empty sales and purchase templates; picking one stops ERPNext from applying
+	              the company's default
 
-	The templates carry no tax category of their own, so tax rules never pick them should
-	the company register. Everything goes through the registry, so uninstall removes it.
+	A document that a user types gets the right template without choosing one:
+
+	    sale                              company default: the empty sales template
+	    bill                              company default: the purchase template above
+	    bill, supplier charges no tax     the supplier has the Tax Category no_tax_category, and
+	                                      a Tax Rule picks the empty purchase template
+
+	Everything goes through the registry, so uninstall removes it.
 
 	Returns the names: account, purchase, items {key: name}, no_tax_sales, no_tax_purchase,
-	tax_category.
+	no_tax_category.
 	"""
 
 	def create_account():
@@ -139,12 +222,6 @@ def ensure_not_recoverable(
 
 	out["purchase"] = run.ensure("setup:not-recoverable:purchase-template", create_purchase_template)
 
-	if tax_category:
-		out["tax_category"] = run.ensure(
-			"setup:not-recoverable:tax-category",
-			lambda: frappe.get_doc({"doctype": "Tax Category", "title": tax_category}).insert(ignore_permissions=True),
-		)
-
 	out["items"] = {}
 	for key, (title, rate) in (item_templates or {}).items():
 
@@ -162,14 +239,36 @@ def ensure_not_recoverable(
 
 		out["items"][key] = run.ensure(f"setup:not-recoverable:item-tax:{key}", create_item_template)
 
-	if no_tax_title:
-		for doctype, key in (("Sales Taxes and Charges Template", "no_tax_sales"), ("Purchase Taxes and Charges Template", "no_tax_purchase")):
-			out[key] = run.ensure(
-				f"setup:not-recoverable:{key}",
-				lambda doctype=doctype: frappe.get_doc({"doctype": doctype, "title": no_tax_title, "company": company}).insert(
-					ignore_permissions=True
-				),
+	for doctype, key in (("Sales Taxes and Charges Template", "no_tax_sales"), ("Purchase Taxes and Charges Template", "no_tax_purchase")):
+		out[key] = run.ensure(
+			f"setup:not-recoverable:{key}",
+			lambda doctype=doctype: frappe.get_doc({"doctype": doctype, "title": no_tax_title, "company": company}).insert(
+				ignore_permissions=True
+			),
+		)
+	make_default(run, "Sales Taxes and Charges Template", out["no_tax_sales"], company)
+	make_default(run, "Purchase Taxes and Charges Template", out["purchase"], company)
+
+	if no_tax_category:
+		out["no_tax_category"] = no_tax_category
+		if not frappe.db.exists("Tax Category", no_tax_category):
+			run.ensure(
+				"setup:not-recoverable:tax-category",
+				lambda: frappe.get_doc({"doctype": "Tax Category", "title": no_tax_category}).insert(ignore_permissions=True),
 			)
+		run.ensure(
+			"setup:not-recoverable:tax-rule",
+			lambda: frappe.get_doc(
+				{
+					"doctype": "Tax Rule",
+					"company": company,
+					"tax_type": "Purchase",
+					"tax_category": no_tax_category,
+					"purchase_tax_template": out["no_tax_purchase"],
+					"priority": 1,
+				}
+			).insert(ignore_permissions=True),
+		)
 	run.update_params(not_recoverable=out)
 	return out
 
@@ -178,7 +277,8 @@ def ensure_no_itc_templates(run, company: str) -> dict:
 	"""India's not-recoverable set-up (--unregistered).
 
 	    account     "GST Not Recoverable"
-	    template    "Input GST (not recoverable)"
+	    template    "Input GST (not recoverable)"; "No GST (not registered)" for sales and for
+	                suppliers that are not registered either
 	    items       "GST 5% (not recoverable)" etc., at the item's full GST rate
 
 	The CGST/SGST/IGST split is not kept: one template covers in-state and out-of-state.
@@ -193,5 +293,7 @@ def ensure_no_itc_templates(run, company: str) -> dict:
 		purchase_title="Input GST (not recoverable)",
 		description="GST paid, not recoverable (no ITC)",
 		default_rate=18,
+		no_tax_title="No GST (not registered)",
+		no_tax_category="Charges No GST",
 		item_templates={f"{rate:g}": (f"GST {rate:g}% (not recoverable)", rate) for rate in GST_RATES},
 	)

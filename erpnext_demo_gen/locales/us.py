@@ -251,7 +251,7 @@ class USLocale(Locale):
 			"branch_code": routing_number(rng, bank["routing_prefix"]),
 		}
 
-	def setup_taxes(self, run, company: str, abbr: str, pack: dict):
+	def setup_registered(self, run, company: str, pack: dict):
 		"""Texas sales and use tax set-up.
 
 		Accounts, exempt Item Tax Templates, sales and purchase templates, the Reseller and
@@ -259,6 +259,8 @@ class USLocale(Locale):
 		uninstall removes it.
 		"""
 		import frappe
+
+		from erpnext_demo_gen.setup.tax_templates import make_default, turn_off_item_tax_rows
 
 		rate = float(pack["sales_tax"]["rate"])
 		accounts = {}
@@ -310,7 +312,6 @@ class USLocale(Locale):
 					"doctype": "Sales Taxes and Charges Template",
 					"title": f"TX Sales Tax {label}",
 					"company": company,
-					"is_default": 1,
 					"taxes": [
 						{
 							"charge_type": "On Net Total",
@@ -341,7 +342,6 @@ class USLocale(Locale):
 					"doctype": "Purchase Taxes and Charges Template",
 					"title": f"TX Tax Charged {label}",
 					"company": company,
-					"is_default": 1,
 					"taxes": [
 						{
 							"category": "Total",
@@ -396,9 +396,8 @@ class USLocale(Locale):
 			).insert(ignore_permissions=True),
 		)
 		# ERPNext's own US templates (from country_wise_tax.json) stay, but not as defaults
-		for doctype, keep in (("Sales Taxes and Charges Template", sales), ("Purchase Taxes and Charges Template", charged)):
-			for other in frappe.get_all(doctype, filters={"company": company, "is_default": 1, "name": ["!=", keep]}, pluck="name"):
-				frappe.db.set_value(doctype, other, "is_default", 0)
+		make_default(run, "Sales Taxes and Charges Template", sales, company)
+		make_default(run, "Purchase Taxes and Charges Template", charged, company)
 
 		# Tax Rules, so documents a user creates by hand get the same templates
 		for key, values in (
@@ -411,6 +410,7 @@ class USLocale(Locale):
 					{"doctype": "Tax Rule", "company": company, "priority": 1, **values}
 				).insert(ignore_permissions=True),
 			)
+		turn_off_item_tax_rows(run)
 		run.update_params(
 			us_tax={
 				"sales": sales,
@@ -564,6 +564,7 @@ class USLocale(Locale):
 		    resellers                   pay none (certificate on file)
 		    deliveries                  ship to Texas
 		    stock for resale            bought tax-free
+		    own use, except food        bought with sales tax or use tax
 		"""
 		import frappe
 		from frappe.utils import flt
@@ -608,7 +609,22 @@ class USLocale(Locale):
 			not resale_taxed,
 			f"resale bills with tax: {resale_taxed[:5]}" if resale_taxed else "",
 		)
-		return [sales_check, shipping, purchases]
+		us_tax = ctx.run.params.us_tax
+		own_use_untaxed = frappe.db.sql_list(
+			"""select distinct pi.name from `tabPurchase Invoice` pi
+			join `tabPurchase Invoice Item` i on i.parent = pi.name
+			join `tabItem` it on it.name = i.item_code
+			where pi.company = %s and pi.docstatus = 1 and pi.taxes_and_charges in (%s, %s)
+			and it.is_sales_item = 0 and ifnull(i.item_tax_template, '') = ''
+			and not exists (select 1 from `tabPurchase Taxes and Charges` t where t.parent = pi.name and t.tax_amount != 0)""",
+			(ctx.company, us_tax["purchase"], us_tax["use_tax"]),
+		)
+		own_use = Check(
+			"own-use purchases carry sales or use tax",
+			not own_use_untaxed,
+			f"bills without: {own_use_untaxed[:5]}" if own_use_untaxed else "",
+		)
+		return [sales_check, shipping, purchases, own_use]
 
 
 def _parent_account(company: str, root_type: str) -> str:

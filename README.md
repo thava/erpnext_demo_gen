@@ -161,6 +161,13 @@ DD-RUN-00009 (Indigo Brass Home Studio Pvt Ltd)
 
 - `verify` exits with code 1 if any check fails, so scripts and CI can use it.
 - The checks depend on the country. For example, Germany adds VAT checks.
+- It also checks the documents that *you* will create. It enters the demo's last invoice
+  and the last supplier bill once more, in memory, and compares the tax. Nothing is
+  saved. If your own invoices would get a wrong tax, you see it here:
+
+```text
+  FAIL a new Sales Invoice gets the right tax: 133% when typed again, 19% on ACC-SINV-00158
+```
 
 Remove it:
 
@@ -556,119 +563,118 @@ bench --site demo.localhost demo-gen install --country IN --use-wizard-company -
 
 This section describes what the demo does. It is not tax advice; see the [Disclaimer](#disclaimer).
 
-**DemoGen supports businesses not registered for GST/VAT in India, the UAE, and
-Germany.** Use `--unregistered --force` in the CLI, or untick **Registered for tax**
-in Desk and confirm. Registered is the default. The US/Texas demo does not support
-this option: its business sells taxable goods and requires a sales tax permit.
+A small shop often does not have to register for GST or VAT. It then adds no tax to its
+invoices. But its suppliers still charge tax, and the shop cannot get that money back.
 
-These demos charge no GST/VAT on sales, but purchases can still include tax charged
-by suppliers. That purchase tax cannot be claimed back: DemoGen configures tax
-accounts and templates so it becomes part of stock cost or an expense, as appropriate.
-The country-specific configuration, template selection, and verification checks are below.
+Here is the whole idea in one example, with a tax of 18%:
 
-The demo keeps the pack's normal business volume, which exceeds the modeled
-registration thresholds. This is why generation requires `--force` or Desk confirmation.
-The option demonstrates the accounting treatment; it does not reduce the demo's turnover.
+```
+                                 registered shop             unregistered shop
+buys a chair for 1,000           pays 1,180                  pays 1,180
+  the 180 tax                    gets it back                does not get it back
+  the chair has cost             1,000                       1,180
+sells it for 2,000               invoice: 2,000 + 360 tax    invoice: 2,000, no tax
+  profit                         1,000                       820
+```
+
+DemoGen can build such a shop for **India, the UAE and Germany**. Use
+`--unregistered --force` in the CLI, or untick **Registered for tax** in Desk and confirm.
+Without that, you get a registered business. The US demo does not offer it: a shop in
+Texas that sells furniture always needs a sales tax permit.
+
+Why `--force`? The demo sells far more than an unregistered business may. In the UAE, for
+example, the limit is AED 375,000 a year, and the demo is above it. So look at how the
+bookkeeping works, not at the size of the turnover.
 
 ### Purchase tax categories: Valuation, Total, and Valuation and Total
 
-ERPNext's **Consider Tax or Charge for** field controls whether a purchase tax or
-charge affects stock valuation, the document total, or both:
+How does the tax get into the cost of the chair? Each tax row of a purchase has a field
+**Consider Tax or Charge for**. With the chair from above, 1,000 plus 180 tax, its three
+values do this:
 
-| Category | Included in stock valuation | Included in document total |
+| Value | We owe the supplier | The chair is in stock for |
 | --- | --- | --- |
-| `Valuation` | Yes | No |
-| `Total` | No | Yes |
-| `Valuation and Total` | Yes | Yes |
+| `Total` | 1,180 | 1,000 |
+| `Valuation` | 1,000 | 1,180 |
+| `Valuation and Total` | 1,180 | 1,180 |
 
-For non-recoverable tax billed by a supplier on stock items, DemoGen uses
-**Valuation and Total**: the tax increases both the stock cost and the amount owed
-to the supplier. Using Valuation alone would omit the tax from the document total;
-using Total alone would not include it in stock valuation. For non-stock purchases,
-such as drinking water, ERPNext changes the category to **Total**, and the tax is
-an expense rather than part of stock value. The account and tax templates determine
-the accounting treatment; the category alone does not mean a tax is recoverable.
+A registered business uses `Total`: the 180 comes back, so it is not part of the cost. An
+unregistered business needs the last one, because it owes the 180 *and* never gets it back.
+That is what DemoGen uses.
+
+Some things never go into stock, for example the drinking water for the office. They have
+no stock value that the tax could be added to. ERPNext then changes the row to `Total` by
+itself, and the tax becomes an expense, like the water.
 
 ### India: unregistered businesses (no GST)
-
-Many small Indian businesses are not registered for GST. This demo can show one:
 
 ```bash
 bench --site demo.localhost demo-gen install --country IN --unregistered --force
 ```
 
-ERPNext and india_compliance do not handle this case by themselves.
-The demo does the set-up that such a business has to do by hand:
-
-- With no GSTIN, india_compliance turns off all its GST logic.
-- Sales carry no GST. That is right: an unregistered business does not charge it.
-- Purchases from GST-registered suppliers **still include GST**.
-- The business cannot claim that GST back (no input tax credit).
-  So the GST is part of what the goods cost.
-- ERPNext does not add it by default. Without the set-up below, the purchase
-  has no GST, and the amount owed to the supplier is too low.
-
-**Set-up: an expense account and templates without ITC.** The demo creates these.
-A real unregistered company would need a similar set-up:
+A shop without GST registration buys a sofa for Rs 20,000 from a registered supplier, with
+18% GST, and sells it for Rs 30,000:
 
 ```
-Account                 GST Not Recoverable        (Expense Account, under Indirect Expenses)
-Purchase template       Input GST (not recoverable)
-  one row               account GST Not Recoverable, Consider Tax or Charge for:
-                        Valuation and Total, Add, On Net Total, rate 18
-Item Tax Templates      GST 5% (not recoverable), 12%, 18%, 28%
-  one row each          account GST Not Recoverable, rate = the full GST rate
-Items                   use those Item Tax Templates, so each item's own rate applies
+Purchase Invoice    20,000 + 3,600 GST = 23,600, and that is what we owe
+Stock               one sofa, worth 23,600
+Sales Invoice       30,000, no GST
+Profit              30,000 - 23,600 = 6,400
 ```
 
-Why not india_compliance's Input Tax CGST/SGST/IGST accounts: they hold GST you can
-claim back. An unregistered business cannot, so its GST must never land there.
+ERPNext and India Compliance do not do this by themselves. Without a GSTIN, India
+Compliance switches all its GST logic off. The purchase would then say 20,000, and we would
+owe the supplier 3,600 too little. So the demo sets up what a real shop has to set up by hand:
 
-What "Valuation and Total" does with each kind of purchase:
+**1. An account for the GST that does not come back.** It is called *GST Not Recoverable*
+and is an expense account. Why not India Compliance's own accounts, such as *Input Tax
+CGST*? They hold GST that you will get back. This GST must never land there.
+
+**2. A purchase template.** It is called *Input GST (not recoverable)* and has one row: 18%
+on the account from step 1, with `Valuation and Total`.
+
+One template is enough for all states. Whether the supplier writes CGST 9% + SGST 9%, or
+IGST 18%, it is 18% for us, and an unregistered shop does not report the split.
+
+**3. Item Tax Templates, for items with another rate.** *GST 5% (not recoverable)*, and the
+same for 12%, 18% and 28%. Each item of the demo has one, so a bill with different rates
+comes out right:
 
 ```
-stock items (furniture, paper)    GST goes into the item's cost: stock value, then
-                                  cost of goods sold when the item is sold
-non-stock items (drinking water)  ERPNext changes the row to "Total" (no stock value to
-                                  add it to), so the GST is an expense when bought
+sofa           20,000    at 18%    3,600
+cane chair      3,000    at  5%      150
+                         GST       3,750
 ```
 
-This is the usual treatment: tax you cannot claim back is part of what goods cost
-(in India, section 145A of the Income-tax Act). The CGST/SGST/IGST split is not
-kept, since an unregistered business does not report it. GST is the same rate in-state
-and out-state, so one template covers both.
+**4. A mark for suppliers who charge no GST.** Some suppliers are as small as we are, and not
+registered either. ERPNext cannot know that, so the supplier has to say it: in the demo, such a
+supplier has the Tax Category *Charges No GST*. A *Tax Rule* then chooses the empty template
+*No GST (not registered)* for the bill.
 
-**Using the template:**
+**Documents that you create yourself** get all this without any choice. You buy the same sofa from
+two suppliers:
 
-- On a purchase order or invoice from a GST-registered supplier, pick
-  "Input GST (not recoverable)".
-- Receipts and invoices made from the order copy the tax rows.
-- Purchases from unregistered suppliers get no template.
+```
+supplier with a GSTIN                        20,000 + 3,600 GST = 23,600
+supplier with Tax Category Charges No GST    20,000
+```
 
-**Letting ERPNext pick the template.** Add a *Tax Rule* (Tax Type: Purchase, your
-company, template: Input GST (not recoverable)).
+So when you add a supplier of your own who is not registered, set that Tax Category. Without it,
+ERPNext adds 18% to every bill of this supplier. Sales need nothing: the default template for sales
+is the empty one.
 
-- A rule matches only suppliers with the same Tax Category (empty matches empty).
-- Give unregistered suppliers a Tax Category such as "Unregistered". Then the rule
-  does not apply to them.
-- Do not just mark the template as the default. It would add GST to purchases from
-  unregistered suppliers too.
+**Good to know:**
 
-**Other rules the demo follows:**
-
-- **Customers only in your state.** An unregistered business cannot sell to another
-  state, or to an SEZ: that needs GST registration at any turnover.
-  The demo uses Tamil Nadu as the home state, as an example, and puts every customer
-  in Tamil Nadu. With `--home-state MH`, every customer is in Maharashtra instead.
-  Suppliers can be anywhere.
-- **Turnover above the threshold.** The demo uses the pack's normal volume. That is above
-  the registration threshold (Rs 40 lakh a year for goods; Rs 20 lakh in special-category
-  states). Install prints a warning: a real business that size must register.
-- **Your own company.** With `--use-wizard-company --unregistered`, the account and the
-  templates are created in your company. Uninstall removes them, unless your own documents use them;
-  those are kept and listed. To keep using them after uninstall, make your own copies.
-- `verify` checks that sales carry no GST, and that purchases from registered
-  suppliers carry GST only on GST Not Recoverable.
+- **All customers are in your own state.** A shop without registration may not sell to
+  another state, or to an SEZ. With the default, Tamil Nadu, every customer is in Tamil Nadu;
+  with `--home-state MH`, every customer is in Maharashtra. Suppliers can be anywhere.
+- **The turnover is above the limit.** A shop must register from Rs 40 lakh a year for goods
+  (Rs 20 lakh in some states). The demo sells more, and the install says so.
+- **In your own company** (`--use-wizard-company --unregistered`), the account and the
+  templates are created there, and uninstall removes them. If one of your own documents uses
+  a template, that template stays, and uninstall lists it.
+- **`verify`** checks that no sale has GST, and that the GST on purchases is only on
+  *GST Not Recoverable*.
 
 ### UAE: unregistered businesses (no VAT)
 
@@ -676,24 +682,34 @@ company, template: Input GST (not recoverable)).
 bench --site demo.localhost demo-gen install --country AE --unregistered --force
 ```
 
-A business below the registration threshold (AED 375,000 of taxable supplies in 12
-months; voluntary from AED 187,500) does not charge VAT and has no TRN. VAT that its
-suppliers charge cannot be recovered. The demo sets it up the way India's unregistered
-case does (see [India: unregistered businesses](#india-unregistered-businesses-no-gst)):
+A business with less than AED 375,000 of taxable sales in 12 months does not have to
+register for VAT (from AED 187,500 it may). It has no TRN and adds no VAT. It buys a desk for
+AED 1,000 and sells it for AED 1,500:
 
 ```
-Account             VAT Not Recoverable  (Expense Account, under Indirect Expenses)
-Purchase template   UAE VAT 5% (not recoverable): one "Valuation and Total" row, 5%,
-                    on that account; used for suppliers with a TRN
-                    stock items: VAT in their cost; non-stock items: an expense
-Empty templates     "No VAT (not registered)" for sales and for suppliers without a TRN,
-                    so ERPNext does not apply the default "UAE VAT 5%"
-Not used            UAE VAT Settings, VAT Emirate, recoverable expenses, VAT 201
+Purchase Invoice    1,000 + 50 VAT (5%) = 1,050, and that is what we owe
+Stock               one desk, worth 1,050
+Sales Invoice       1,500, no VAT
+Profit              1,500 - 1,050 = 450
 ```
 
-- `--force` is needed: the demo's turnover is above the threshold, and install warns.
-- `verify` checks that sales carry no VAT, and that purchase VAT is only on
-  VAT Not Recoverable. The VAT 201 checks are skipped.
+The demo sets this up as in [India](#india-unregistered-businesses-no-gst), only shorter,
+because there is just one rate:
+
+- **The account** *VAT Not Recoverable*, an expense account, takes the 50.
+- **The purchase template** *UAE VAT 5% (not recoverable)* is for suppliers with a TRN, who
+  charge VAT.
+- **The empty templates** *No VAT (not registered)* are for your sales, and for purchases from
+  a supplier without a TRN. Such a supplier charges no VAT: a desk for 1,000 costs 1,000.
+- **The Tax Category** *Charges No VAT* marks the suppliers without a TRN, and a *Tax Rule* then
+  chooses the empty template for their bills.
+
+Documents that you create yourself get the right template without any choice. Only when you add a
+supplier without a TRN, set the Tax Category *Charges No VAT*. Otherwise ERPNext adds 5% to the bills.
+
+There is no VAT return to file, so the demo leaves out *UAE VAT Settings* and the *UAE VAT 201*
+report. `verify` checks that no sale has VAT, and that the VAT on purchases is only on
+*VAT Not Recoverable*.
 
 ### Germany: Kleinunternehmer (no VAT)
 
@@ -701,33 +717,42 @@ Not used            UAE VAT Settings, VAT Emirate, recoverable expenses, VAT 201
 bench --site demo.localhost demo-gen install --country DE --unregistered --force
 ```
 
-A Kleinunternehmer (§ 19 UStG) charges no VAT and cannot deduct input VAT. Since 2025
-the limits are net turnover of at most EUR 25,000 in the previous year and EUR 100,000
-in the current year. The demo sets it up like this:
+In Germany, a small business can use the *Kleinunternehmerregelung* (§ 19 UStG). Its turnover,
+without VAT, may be at most EUR 25,000 in the previous year and EUR 100,000 in the current year.
+Such a business adds no VAT to its invoices, and it does not get back the VAT that it pays.
+
+It buys an armchair for EUR 300 and sells it for EUR 500:
 
 ```
-Sales               no VAT: an empty template "Kleinunternehmer (keine Umsatzsteuer)"
-                    stops ERPNext's default; income to 4185 "Erlöse aus Kleinunternehmer
-                    i. S. d. § 19 Abs. 1 UStG" (the demo's items default to it)
-Invoice note        Terms and Conditions "Kleinunternehmerregelung (§ 19 UStG)" on every
-                    quotation, order and invoice: "Gemäß § 19 UStG enthält der
-                    ausgewiesene Rechnungsbetrag keine Umsatzsteuer."
-Account             Nicht abziehbare Vorsteuer (Kleinunternehmer)  (Expense Account, under
-                    7 - sonstige betriebliche Aufwendungen)
-Purchase template   Lieferung aus dem Inland (Vorsteuer nicht abziehbar): one "Valuation
-                    and Total" row on that account; stock items: VAT in their cost
-                    (§ 9b EStG); non-stock items: an expense
-Item Tax Templates  "19 % (nicht abziehbar)", "7 % (nicht abziehbar)", on each item under
-                    the Tax Category "Vorsteuer nicht abziehbar"
-Tax Category        set on every purchase (German suppliers charge VAT with or without
-                    an USt-IdNr.), so only purchases pick the item's rate; sales lines get none, and "Automatically add
-                    Taxes and Charges from Item Tax Template" can stay on
-Company             no USt-IdNr. (a Kleinunternehmer still has a Steuernummer; not modelled)
+Purchase Invoice    300 + 57 VAT (19 %) = 357, and that is what we owe
+Stock               one armchair, worth 357
+Sales Invoice       500, no VAT, with the note below
+Profit              500 - 357 = 143
 ```
 
-- `--force` is needed: the demo's turnover is far above the limits, and install warns.
-- `verify` checks that sales carry no VAT and carry the note, and that bills carry
-  non-deductible VAT at each item's rate (19 % / 7 %). The UStVA checks are skipped.
+**When it sells.** The sales template *Kleinunternehmer (keine Umsatzsteuer)* has no tax rows,
+so the invoice has no tax. Every quotation, order and invoice carries the sentence that the
+law asks for: "Gemäß § 19 UStG enthält der ausgewiesene Rechnungsbetrag keine Umsatzsteuer."
+The 500 go to the SKR04 account for such sales, 4185 *Erlöse aus Kleinunternehmer*.
+
+**When it buys.** The supplier charges VAT as always, and we have to pay it. The purchase
+template *Lieferung aus dem Inland (Vorsteuer nicht abziehbar)* adds 19 %, on the expense
+account *Nicht abziehbare Vorsteuer (Kleinunternehmer)*. For the armchair, the 57 become part
+of its cost. For the mineral water in the office, they are an expense.
+
+**When something has 7 % instead of 19 %.** In the demo, that is the coffee for the staff. It
+has the Item Tax Template *7 % (nicht abziehbar)*, so a bill for paper and coffee is right:
+
+```
+copier paper     25.00    at 19 %    4.75
+coffee           18.00    at  7 %    1.26
+```
+
+**Documents that you create yourself** start with the same templates and the same sentence.
+You do not have to choose anything.
+
+`verify` checks that no sale has VAT, that every sale has the sentence, and that every bill has
+the VAT of its items, 19 % or 7 %.
 
 ## Countries
 
@@ -747,12 +772,22 @@ bench --site demo.localhost demo-gen install --country IN                       
 bench --site demo.localhost demo-gen install --country IN --pack electrical_distributor    # electrical wholesaler
 ```
 
-- The demo company is in Tamil Nadu, as an example. Pick another state with `--home-state`.
-- GST through india_compliance: CGST and SGST in the home state, IGST across states.
-- Each item's GST rate comes from its Item Tax Template.
-- Two demo bank accounts, UPI and card receipts, weekly transfers.
-  See the banking details under [What the demo includes](#what-the-demo-includes).
-- For `--unregistered`, see [India: unregistered businesses](#india-unregistered-businesses-no-gst).
+The demo company is in Tamil Nadu; choose another state with `--home-state`. India Compliance
+calculates the GST, and where the customer lives decides which one. A table for Rs 10,000,
+with 18% GST:
+
+```
+customer in Tamil Nadu      CGST 900 + SGST 900      = 11,800
+customer in Karnataka       IGST 1,800               = 11,800
+```
+
+The rate belongs to the item, in its *Item Tax Template*. Most furniture has 18%, but a cane
+chair has 5%. So one invoice can have both.
+
+- The shop has two bank accounts, and takes UPI and cards. Once a week the money moves to the
+  main account; see [What the demo includes](#what-the-demo-includes).
+- For a shop without GST registration, see
+  [India: unregistered businesses](#india-unregistered-businesses-no-gst).
 
 </details>
 
@@ -771,34 +806,68 @@ third-party services such as TaxJar.
 bench --site demo.localhost demo-gen install --country US
 ```
 
-- A Texas furniture showroom, with a trade channel (designers and projects).
-- The demo sells only in Texas, so every sale is taxed at 8.25%.
-  That is 6.25% state tax plus the 2% local maximum (Austin: 1% city, 1% transit).
-- The rate is fixed in the pack (`sales_tax` in `us_trading.yaml`). It is never fetched
-  from a tax service.
+The demo is a furniture showroom in Texas. It sells to people who walk in, and to designers
+and projects.
 
-What the install sets up:
+**When it sells,** there is one rate, 8.25%: 6.25% for the state, 1% for the city of Austin and 1%
+for its public transport.
 
 ```
-accounts        Texas Sales Tax Payable, Texas Use Tax Payable (Duties and Taxes)
-                Sales Tax Paid, Use Tax Expense (Indirect Expenses)
-sales           "TX Sales Tax 8.25%" (default); "TX Exempt Sale" for resellers
-purchases       "TX Resale Purchase (certificate)": stock for resale, no tax
-                "TX Tax Charged 8.25%" (default): own-use bills from Texas sellers
-                "TX Use Tax 8.25%": own-use bills from out-of-state sellers; adds the tax
-                to expense and owes it to Texas (Add and Deduct rows)
-items           "TX Exempt - Food" Item Tax Template (coffee, bottled water)
-categories      Tax Categories "Reseller" and "Out of State", with Tax Rules, so
-                documents you create by hand pick the same templates
+a sofa for a family                   1,000.00 + 82.50 tax = 1,082.50
+the same sofa for a furniture shop    1,000.00, no tax
 ```
 
-- Reseller customers have a Texas resale certificate number and buy tax-free.
-- Out-of-state suppliers have the "Out of State" tax category.
-- ERPNext's own US templates (US ST 6% and others) stay, but are no longer the defaults.
-- Payments: Check, ACH, Wire Transfer and Card. Account and routing numbers are made up.
-- The fiscal year runs January to December.
-- `--unregistered` is refused: a Texas business selling taxable items needs a sales tax
-  permit, with no small-business threshold. `--home-state` accepts only TX.
+The furniture shop is a *reseller*. It will charge the tax when it sells the sofa, and has given
+us its resale certificate. In ERPNext, such a customer has the Tax Category *Reseller*, and a
+Tax Rule then chooses the template *TX Exempt Sale*. Everybody else gets the default template,
+*TX Sales Tax 8.25%*. An item that you create yourself needs no tax setting: it is taxed too.
+
+**When it buys,** it depends on what it buys, and from whom:
+
+```
+sofas, to sell them                 1,000.00   no tax; now we are the reseller
+                                               template TX Resale Purchase (certificate)
+copier paper, from a Texas shop        45.00   + 3.71 tax on the bill = 48.71
+                                               template TX Tax Charged 8.25% (the default)
+toner, from a shop in Oklahoma         95.00   no tax on the bill, but we owe Texas 7.84
+                                               template TX Use Tax 8.25%
+coffee for the office                  14.00   no tax; food is exempt
+                                               Item Tax Template TX Exempt - Food
+```
+
+The third case is called *use tax*. The seller in Oklahoma charges no Texas tax, so the buyer has
+to pay it to Texas. The bill stays at 95.00. The 7.84 are booked as an expense and as a debt to
+Texas. Suppliers from other states have the Tax Category *Out of State*, and a Tax Rule chooses
+this template for them.
+
+When you enter a purchase of goods that you will sell, choose *TX Resale Purchase (certificate)*
+yourself. ERPNext goes by the supplier and cannot see what the goods are for.
+
+**A problem in ERPNext, and what the demo does about it.** You buy paper and coffee from the same
+Texas shop. Only the coffee is exempt:
+
+```
+copier paper     45.00   + 3.71 tax
+ground coffee    14.00   no tax
+```
+
+ERPNext alone charges no tax on the *whole* bill. The coffee has the Item Tax Template *TX Exempt -
+Food*, with 0%. A setting in *Accounts Settings*, **Automatically Add Taxes and Charges from Item Tax
+Template**, is on by default. It puts the 0% of the coffee on the bill and leaves out the 8.25% of
+the tax template. The demo switches the setting off, for the whole site, and uninstall puts the old
+value back. In Germany, the same setting has the opposite effect: [the same VAT seven
+times](#problems-in-erpnext-and-what-the-demo-does-about-them).
+
+**Good to know:**
+
+- The rate is written in the pack (`sales_tax` in `us_trading.yaml`). The demo never asks a tax
+  service for it.
+- ERPNext's own US templates, such as *US ST 6%*, stay on the site, but are no longer the default.
+- Customers and suppliers pay by check, ACH, wire transfer and card. Account and routing numbers
+  are made up.
+- The fiscal year runs from January to December.
+- `--unregistered` is refused, because a Texas shop that sells furniture always needs a sales tax
+  permit. `--home-state` accepts only `TX`.
 
 </details>
 
@@ -811,29 +880,39 @@ categories      Tax Categories "Reseller" and "Out of State", with Tax Rules, so
 bench --site demo.localhost demo-gen install --country AE
 ```
 
-- A VAT-registered furniture showroom in Dubai (an example; `--home-state` picks another
-  emirate), with a trade channel (fit-out, hospitality, projects).
-- It uses ERPNext's own UAE set-up.
+The demo is a furniture showroom in Dubai, registered for VAT. Choose another emirate with
+`--home-state`. It sells to families, and to hotels and fit-out companies. It uses the tax set-up
+that ERPNext brings for the UAE.
+
+**VAT is 5%, and the shop passes it on.** It buys an armchair for AED 600 and sells it for AED 1,000:
 
 ```
-VAT             5% on sales and purchases ("UAE VAT 5%", made the default templates),
-                with input credit; shelf prices include VAT (UAE consumer rules)
-VAT Emirate     each sale's VAT Emirate (VAT 201 boxes 1a-1g) comes from the company
-                address's Emirate field, which the install sets to Dubai
-recoverable     every purchase bill records its VAT as "Recoverable Standard Rated
-                Expenses" (VAT 201 box 9)
-suppliers       one without a TRN is not registered and charges no VAT: its bills use an
-                empty template, "No VAT (supplier not registered)"
-UAE VAT Settings  lists the company's VAT account (reverse charge and VAT 201 use it)
-parties         TRNs (15 digits) for VAT-registered businesses; emirates as states,
-                P.O. Boxes, +971 numbers
-banking         Emirates NBD and Mashreq accounts with valid-format IBANs; wire
-                transfer, cheque, card (collection account) and cash; AED
+Purchase Invoice    600 + 30 VAT      we get the 30 back
+Sales Invoice     1,000 + 50 VAT      we owe the 50
+VAT to pay           50 - 30 = 20
 ```
 
-- `verify` runs ERPNext's UAE VAT 201 report. It checks that boxes 1 and 9 match the invoices.
-- Not covered: imports and reverse charge, zero-rated exports, tourist refunds,
-  excise, designated zones.
+In the shop, the price tag says 1,050: prices for consumers include the VAT.
+
+**The VAT return.** ERPNext has the report *UAE VAT 201* for it, and the demo fills what the report
+needs:
+
+- It asks for the emirate of each sale. A sale of our showroom in Dubai appears in box 1b.
+- It asks how much VAT on purchases we get back. The 30 from above are in box 9.
+- *UAE VAT Settings* names the account that holds the VAT.
+
+**A supplier without a TRN** is not registered and charges no VAT. For such a bill, the demo uses
+the empty template *No VAT (supplier not registered)*: a shelf for 200 costs 200. Choose it
+yourself when you enter such a bill, or ERPNext adds the normal 5%.
+
+**Names and numbers** look real, but are made up: TRNs with 15 digits, emirates and P.O. Boxes in
+the addresses, phone numbers with +971, IBANs of Emirates NBD and Mashreq. People pay by wire
+transfer, cheque, card and cash, in AED.
+
+`verify` runs *UAE VAT 201* and compares boxes 1 and 9 with the invoices.
+
+**Not in the demo:** imports with reverse charge (a sofa from Italy), exports (a hotel in Oman),
+tax refunds for tourists, excise, and free zones with their own VAT rules.
 
 </details>
 
@@ -846,34 +925,129 @@ banking         Emirates NBD and Mashreq accounts with valid-format IBANs; wire
 bench --site demo.localhost demo-gen install --country DE
 ```
 
-- A VAT-registered furniture store (GmbH) in Munich (an example; `--home-state` picks
-  another Bundesland), with a trade channel (interior designers, hotels, office fit-out).
-- It uses the SKR04 chart and ERPNext's own German tax set-up.
+The demo is a furniture store in Munich, a GmbH, registered for VAT (*Umsatzsteuer*). Choose
+another Bundesland with `--home-state`. It sells to families, and to interior designers, hotels
+and offices. It uses the chart of accounts SKR04 and the tax set-up that ERPNext brings for
+Germany.
+
+#### What the demo covers
+
+**Buying and selling inside Germany.** The store buys an armchair for EUR 300 and sells it for
+EUR 500. It also buys coffee for the staff, and coffee is food, with 7 %:
 
 ```
-chart           SKR04 mit Kontonummern; ERPNext creates its tax templates with the company
-VAT             sales "Lieferung oder sonstige Leistung im Inland", purchases "Lieferung
-                aus dem Inland": rows for 19 % and 7 % at rate 0; each item's Item Tax
-                Template ("19 %", "7 %") sets the rate, so one invoice can mix both
-rates           furniture 19 %; staff coffee 7 % (food); bottled water 19 %
-prices          shop prices include VAT (Preisangabenverordnung)
-defaults        income, receivable, payable, cash and expense defaults set to the usual
-                SKR04 ledgers (4400, 1200, 3300, 1600, 5200) where ERPNext picked others
-parties         USt-IdNr. (valid check digit) for VAT-registered businesses; Bundesländer,
-                5-digit postcodes, +49 numbers
-banking         Stadtsparkasse München and Deutsche Bank accounts with valid-format IBANs;
-                SEPA transfer, SEPA direct debit, card (collection account) and cash; EUR
+Sales Invoice, armchair        500 + 95.00 VAT (19 %)     we owe the 95.00
+Purchase Invoice, armchair     300 + 57.00 VAT (19 %)     we get the 57.00 back
+Purchase Invoice, coffee        18 +  1.26 VAT (7 %)      we get the 1.26 back
+VAT to pay                     95.00 - 57.00 - 1.26 = 36.74
 ```
 
-- `verify` checks that each invoice's VAT matches its items' rates.
-- It checks that the 7 % items are billed at 7 %.
-- It checks that the VAT accounts match the invoices (the UStVA totals:
-  output VAT, input VAT, payable).
-- The install fills each order's tax rows itself. So ERPNext's setting "Automatically add
-  Taxes and Charges from Item Tax Template" (on by default) can stay on.
-- `--use-wizard-company` needs a company on the SKR04 chart.
-- Not covered: EU and non-EU trade (reverse charge), Kleinunternehmer suppliers,
-  DATEV export, e-invoicing (XRechnung, ZUGFeRD).
+In the shop, the price tag says 595: prices for consumers include the VAT.
+
+A small business without VAT is covered too; see
+[Germany: Kleinunternehmer](#germany-kleinunternehmer-no-vat).
+
+#### What it does not cover
+
+The demo has no documents for these cases, and `verify` does not check them:
+
+- **Selling something with 7 %**, for example books. The demo sells only furniture, with 19 %. It
+  works if you try it; see [If you add your own data](#if-you-add-your-own-data).
+- **Sales without VAT**, for example renting out a room, or a solar panel with 0 %.
+- **Customers and suppliers in other countries**, for example a hotel in Vienna, or chairs from Italy.
+- **Bills where the buyer owes the VAT** (§ 13b UStG), for example from a builder.
+- **Suppliers who charge no VAT**, because they are Kleinunternehmer.
+- **Sending things to the tax office or the tax adviser**: the monthly return (UStVA), DATEV, and
+  e-invoices (XRechnung, ZUGFeRD).
+
+ERPNext has tax templates for trade with other countries, such as *Lieferung an Unternehmen in der
+EU*. You find them in every German demo and can try them.
+
+#### How an invoice gets its VAT
+
+Take a bill for paper and coffee. ERPNext needs two things. The **tax template** of the bill lists
+the accounts, one row for each rate. The **Item Tax Template** of each item says which row counts:
+
+```
+Items
+  copier paper   25.00    Item Tax Template "19 %"
+  coffee         18.00    Item Tax Template "7 %"
+
+Taxes, from the template "Lieferung aus dem Inland"
+  1406  Abziehbare Vorsteuer 19 %    rate 19    on 25.00    4.75
+  1401  Abziehbare Vorsteuer 7 %     rate 7     on 18.00    1.26
+```
+
+The accounts are those of SKR04, which has an account of its own for each rate. For sales it is the
+same with 3806 *Umsatzsteuer 19 %* and 3801 *Umsatzsteuer 7 %*. Both rows are always there. So if you
+sell only an armchair, the invoice also shows the row for 7 %, with the amount 0.
+
+And an item without an Item Tax Template? Say you create a "Floor lamp" and do not think of tax.
+ERPNext then looks at its item group, and at the groups above it. The demo has put "19 %" on the top
+one, *All Item Groups*. So the lamp gets 19 %.
+
+#### Problems in ERPNext, and what the demo does about them
+
+**The same VAT seven times.** ERPNext's Item Tax Template "19 %" does not only name the account for
+sales. It lists 13 accounts, for sales, purchases, imports and trade in the EU, and 7 of them have
+19 %. There is a setting in *Accounts Settings*, **Automatically Add Taxes and Charges from Item Tax
+Template**, and it is on by default. It adds *all* of them to a new invoice:
+
+```
+armchair for 500      with the setting on     500 + 7 x 95 = 1,165
+                      with the setting off    500 + 95     =   595
+```
+
+The demo switches it off. India Compliance does the same, for the same reason. The setting is for the
+whole site, so other companies on it are affected too. Uninstall puts the old value back.
+
+**No VAT at all.** In ERPNext's German tax templates, the row *Umsatzsteuer 19 %* has the rate 0. The
+19 is only part of the name, and the real rate is expected from the item. So the floor lamp from
+above would be sold without VAT:
+
+```
+floor lamp for 100    ERPNext alone    100 +  0
+                      with the demo    100 + 19
+```
+
+The demo writes the rates 19 and 7 into the rows, and "19 %" on the top item group, as described
+above. Uninstall undoes both.
+
+**Strange default accounts.** For a new company, ERPNext takes the first account of each kind in the
+chart. A sale would go to 4185, which is only for a Kleinunternehmer. The demo sets the usual ones:
+
+```
+sales        4400  Erlöse 19 % USt
+customers    1200  Forderungen aus Lieferungen und Leistungen
+suppliers    3300  Verb. aus Lieferungen und Leistungen
+cash         1600  Kasse
+purchases    5200  Wareneingang
+```
+
+#### If you add your own data
+
+**An item with 7 %.** You want to sell a book. Give the item the Item Tax Template "7 %". In its
+defaults, set the income account 4300 *Erlöse 7 % USt*; otherwise the sale goes to 4400, the account
+for 19 %.
+
+**A customer with a Tax Category.** You give the customer "Hotel Adler" the Tax Category "Hotels". Now
+ERPNext only accepts Item Tax Templates for "Hotels". The demo has none, so both rows count, and the
+hotel pays 26 %. To avoid that, add a line to the item, or to its item group:
+
+```
+Item Group "Living Room", table Taxes
+  Item Tax Template "19 %"     Tax Category: Hotels
+```
+
+#### The rest
+
+- **Names and numbers** look real, but are made up: VAT numbers (USt-IdNr.) with a valid check digit,
+  postcodes, phone numbers with +49, IBANs of Stadtsparkasse München and Deutsche Bank.
+- **Payments** are SEPA transfers, SEPA direct debits, card and cash, in EUR.
+- **`verify`** checks the VAT of every invoice against its items, and that the coffee was billed with
+  7 %. It also adds up the VAT accounts and compares them with the invoices, as you would for the
+  monthly return.
+- **`--use-wizard-company`** needs a company with the chart *SKR04 mit Kontonummern*.
 
 </details>
 

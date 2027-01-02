@@ -22,7 +22,12 @@ from frappe.exceptions import LinkExistsError
 from erpnext_demo_gen.compat import set_company_account
 from erpnext_demo_gen.jobs import inline_jobs
 from erpnext_demo_gen.registry import Run
-from erpnext_demo_gen.setup.tax_templates import delete_template_rows
+from erpnext_demo_gen.setup.tax_templates import (
+	delete_template_rows,
+	remove_group_item_tax,
+	restore_changed,
+	set_item_tax_rows,
+)
 
 LEDGERS = ("GL Entry", "Stock Ledger Entry", "Payment Ledger Entry")
 
@@ -60,6 +65,7 @@ def uninstall_run(run: Run, log=print, registry_only: bool = False, no_backup: b
 			restore_banking(run, company)
 			restore_company_fields(run, company)
 			restore_gst_settings(run)
+			restore_tax_setup(run)
 			log("Deleting the demo's customers, suppliers, items and other setup records...")
 			skipped = [
 				f"{doctype} {name}: {frappe.utils.strip_html(reason)[:200]}"
@@ -127,6 +133,15 @@ def restore_gst_settings(run: Run):
 	"""Put back the GST Settings values setup changed (see setup.company.enable_sez)."""
 	for field, value in (run.params.get("gst_settings") or {}).items():
 		frappe.db.set_single_value("GST Settings", field, value)
+	frappe.db.commit()
+
+
+def restore_tax_setup(run: Run):
+	"""Put back what the tax set-up changed in Accounts Settings and in ERPNext's tax templates."""
+	if "item_tax_rows" in run.params:
+		set_item_tax_rows(*run.params["item_tax_rows"])
+	remove_group_item_tax(run)
+	restore_changed(run)
 	frappe.db.commit()
 
 

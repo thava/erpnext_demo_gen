@@ -13,6 +13,8 @@ on a disposable site that already has some non-demo data, e.g.:
 
 import frappe
 
+from erpnext_demo_gen.setup.tax_templates import get_item_tax_rows
+
 # Tables whose row counts must be identical before install and after uninstall.
 WATCHED = (
 	"Company",
@@ -24,6 +26,7 @@ WATCHED = (
 	"Supplier",
 	"Item",
 	"Item Group",
+	"Item Tax",  # child rows of items and item groups
 	"Item Price",
 	"Address",
 	"Contact",
@@ -64,6 +67,7 @@ def snapshot() -> dict:
 	counts = {dt: frappe.db.count(dt) for dt in WATCHED}
 	counts["default company"] = frappe.db.get_single_value("Global Defaults", "default_company")
 	counts["demo company"] = frappe.db.get_single_value("Global Defaults", "demo_company")
+	counts["item tax rows"] = get_item_tax_rows()  # Germany and the US turn them off
 	if frappe.db.exists("DocType", "GST Settings"):  # India (india_compliance)
 		counts["SEZ/overseas enabled"] = frappe.db.get_single_value("GST Settings", "enable_overseas_transactions")
 	return counts

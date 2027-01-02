@@ -76,20 +76,49 @@ def site_problem(locale, installed=None) -> str | None:
 	return None
 
 
+def transaction_doctypes() -> list[str]:
+	"""Submittable doctypes that belong to a company: what counts as a transaction here.
+
+	Read from the site's own metadata, so other apps' documents (payroll, projects) count too.
+	"""
+	return frappe.db.sql_list(
+		"""select distinct dt.name from `tabDocType` dt
+		join `tabDocField` df on df.parent = dt.name and df.fieldname = 'company'
+		where dt.is_submittable = 1 and dt.istable = 0 and dt.issingle = 0 and dt.is_virtual = 0
+			and dt.name != 'Transaction Deletion Record'
+		order by dt.name"""
+	)
+
+
 def existing_transactions(only_company: str | None = None) -> list[str]:
-	"""One line per company that already has ledger entries outside any active demo run."""
+	"""One line per company that already has transactions outside any active demo run.
+
+	A transaction is any draft or submitted document of a submittable doctype, such as a
+	quotation, order, invoice or payment. Ledger entries are not required: a quotation
+	posts none, and a draft invoice none yet, but both mean someone is using the site.
+	"""
 	demo = {r.company for r in active_runs()}
 	default = frappe.db.get_single_value("Global Defaults", "default_company")
+	documents: dict[str, int] = {}
+	for doctype in transaction_doctypes():
+		for company, count in frappe.db.sql(
+			f"select company, count(*) from `tab{doctype}` where docstatus < 2 group by company"
+		):
+			if company:
+				documents[company] = documents.get(company, 0) + count
+	entries = dict(
+		frappe.db.sql("select company, count(*) from `tabGL Entry` where is_cancelled=0 group by company")
+	)
 	lines = []
-	for company, documents, entries in frappe.db.sql(
-		"""select company, count(distinct voucher_type, voucher_no), count(*)
-		from `tabGL Entry` where is_cancelled=0 group by company"""
-	):
+	for company in frappe.get_all("Company", pluck="name", order_by="creation"):
 		if company in demo or (only_company and company != only_company):
 			continue
+		count, ledger = documents.get(company, 0), entries.get(company, 0)
+		if not count and not ledger:
+			continue
 		role = " (default company)" if company == default else ""
-		noun = "document" if documents == 1 else "documents"
-		lines.append(f"{company}{role}: {documents} {noun}, {entries} GL entries")
+		noun = "document" if count == 1 else "documents"
+		lines.append(f"{company}{role}: {count} {noun}, {ledger} GL entries")
 	return lines
 
 
