@@ -138,6 +138,34 @@ def gst_fields(doc, rate: float = 0):
 		doc.update({"gst_treatment": "Non-GST", "gst_rate": 0})
 
 
+def ensure_no_tax_suppliers(run, company: str, tax_category: str, empty_template: str):
+	"""Leave the tax off the bills of suppliers that charge none.
+
+	    supplier     Tax Category, for example "Charges No VAT" (set by writers.builders.supplier)
+	    Tax Rule     this Tax Category -> the empty purchase template
+	    new bill     no tax; for all other suppliers the company's default template counts
+	"""
+	if not frappe.db.exists("Tax Category", tax_category):
+		run.ensure(
+			"setup:no-tax-suppliers:tax-category",
+			lambda: frappe.get_doc({"doctype": "Tax Category", "title": tax_category}).insert(ignore_permissions=True),
+		)
+	run.ensure(
+		"setup:no-tax-suppliers:tax-rule",
+		lambda: frappe.get_doc(
+			{
+				"doctype": "Tax Rule",
+				"company": company,
+				"tax_type": "Purchase",
+				"tax_category": tax_category,
+				"purchase_tax_template": empty_template,
+				"priority": 1,
+			}
+		).insert(ignore_permissions=True),
+	)
+	run.update_params(no_tax_category=tax_category)
+
+
 def ensure_not_recoverable(
 	run,
 	company: str,
@@ -170,13 +198,11 @@ def ensure_not_recoverable(
 
 	    sale                              company default: the empty sales template
 	    bill                              company default: the purchase template above
-	    bill, supplier charges no tax     the supplier has the Tax Category no_tax_category, and
-	                                      a Tax Rule picks the empty purchase template
+	    bill, supplier charges no tax     the empty purchase template (ensure_no_tax_suppliers)
 
 	Everything goes through the registry, so uninstall removes it.
 
-	Returns the names: account, purchase, items {key: name}, no_tax_sales, no_tax_purchase,
-	no_tax_category.
+	Returns the names: account, purchase, items {key: name}, no_tax_sales, no_tax_purchase.
 	"""
 
 	def create_account():
@@ -250,25 +276,7 @@ def ensure_not_recoverable(
 	make_default(run, "Purchase Taxes and Charges Template", out["purchase"], company)
 
 	if no_tax_category:
-		out["no_tax_category"] = no_tax_category
-		if not frappe.db.exists("Tax Category", no_tax_category):
-			run.ensure(
-				"setup:not-recoverable:tax-category",
-				lambda: frappe.get_doc({"doctype": "Tax Category", "title": no_tax_category}).insert(ignore_permissions=True),
-			)
-		run.ensure(
-			"setup:not-recoverable:tax-rule",
-			lambda: frappe.get_doc(
-				{
-					"doctype": "Tax Rule",
-					"company": company,
-					"tax_type": "Purchase",
-					"tax_category": no_tax_category,
-					"purchase_tax_template": out["no_tax_purchase"],
-					"priority": 1,
-				}
-			).insert(ignore_permissions=True),
-		)
+		ensure_no_tax_suppliers(run, company, no_tax_category, out["no_tax_purchase"])
 	run.update_params(not_recoverable=out)
 	return out
 

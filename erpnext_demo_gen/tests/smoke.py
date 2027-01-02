@@ -42,6 +42,8 @@ WATCHED = (
 	"Purchase Taxes and Charges",
 	"Item Tax Template",
 	"Item Tax Template Detail",
+	"Tax Category",
+	"Tax Rule",
 	"Mode of Payment Account",
 	"Item Default",
 	"Property Setter",

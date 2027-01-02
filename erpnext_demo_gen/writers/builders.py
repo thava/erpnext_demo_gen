@@ -95,13 +95,8 @@ def _add_contact(party_doc, contact: dict | None):
 
 
 def supplier(p, w, pd):
-	"""Create a supplier.
-
-	A business that is not registered for tax needs to know which suppliers charge none: they
-	get a Tax Category, and a Tax Rule then leaves the tax off a new bill.
-	"""
+	"""Create a supplier; one without a tax ID charges no tax and gets the Tax Category for that."""
 	charges_tax = p.get("gstin") or p.get("tax_id")
-	not_recoverable = w.locale_data.get("not_recoverable") or {}
 	doc = insert(
 		frappe.get_doc(
 			{
@@ -109,7 +104,7 @@ def supplier(p, w, pd):
 				"supplier_name": p.name,
 				"supplier_type": p.type,
 				"supplier_group": _group("Supplier Group", p.group),
-				"tax_category": None if charges_tax else not_recoverable.get("no_tax_category"),
+				"tax_category": None if charges_tax else w.no_tax_category,
 				**w.locale.party_fields(p, w),
 			}
 		)

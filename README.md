@@ -901,9 +901,17 @@ needs:
 - It asks how much VAT on purchases we get back. The 30 from above are in box 9.
 - *UAE VAT Settings* names the account that holds the VAT.
 
-**A supplier without a TRN** is not registered and charges no VAT. For such a bill, the demo uses
-the empty template *No VAT (supplier not registered)*: a shelf for 200 costs 200. Choose it
-yourself when you enter such a bill, or ERPNext adds the normal 5%.
+**A supplier without a TRN** is not registered and charges no VAT. You buy the same shelf from two
+suppliers:
+
+```
+supplier with a TRN                          200 + 10 VAT = 210
+supplier with Tax Category Charges No VAT    200
+```
+
+In the demo, every supplier without a TRN has the Tax Category *Charges No VAT*, and a *Tax Rule* then
+chooses the empty template *No VAT (supplier not registered)* for the bill. When you add such a
+supplier of your own, set that Tax Category. Otherwise ERPNext adds 5% to the bills.
 
 **Names and numbers** look real, but are made up: TRNs with 15 digits, emirates and P.O. Boxes in
 the addresses, phone numbers with +971, IBANs of Emirates NBD and Mashreq. People pay by wire

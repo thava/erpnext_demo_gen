@@ -61,6 +61,7 @@ BRAND_WORDS = [
 ]
 LEGAL_SUFFIXES = ["LLC", "Trading LLC", "FZE", "FZCO"]  # FZE/FZCO: free zone companies
 NO_VAT_SUPPLIER = "No VAT (supplier not registered)"
+NO_VAT_CATEGORY = "Charges No VAT"  # Tax Category of suppliers without a TRN
 
 
 def iban(rng: random.Random, bank_code: str) -> str:
@@ -190,7 +191,7 @@ class AELocale(Locale):
 			description="VAT paid, not recoverable (not registered for VAT)",
 			default_rate=5,
 			no_tax_title="No VAT (not registered)",
-			no_tax_category="Charges No VAT",
+			no_tax_category=NO_VAT_CATEGORY,
 		)
 		frappe.db.commit()
 
@@ -203,7 +204,7 @@ class AELocale(Locale):
 		"""
 		import frappe
 
-		from erpnext_demo_gen.setup.tax_templates import make_default
+		from erpnext_demo_gen.setup.tax_templates import ensure_no_tax_suppliers, make_default
 
 		templates = {}
 		for doctype in ("Sales Taxes and Charges Template", "Purchase Taxes and Charges Template"):
@@ -238,6 +239,7 @@ class AELocale(Locale):
 				{"doctype": "Purchase Taxes and Charges Template", "title": NO_VAT_SUPPLIER, "company": company}
 			).insert(ignore_permissions=True),
 		)
+		ensure_no_tax_suppliers(run, company, NO_VAT_CATEGORY, no_vat)
 		run.update_params(
 			ae_vat={
 				"sales": templates["Sales Taxes and Charges Template"],

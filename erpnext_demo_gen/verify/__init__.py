@@ -212,16 +212,16 @@ def check_typed_documents(ctx) -> list[Check]:
 	The demo fills its tax rows itself, so the other checks say nothing about the defaults
 	that a user gets. So some are typed again and compared:
 
-	    registered      the last invoice and the last bill with tax
-	    unregistered    the last invoice, which has no tax; the last bill with tax, and the
-	                    last one of a supplier that charges none
+	    the last invoice                          without tax if the company is not registered
+	    the last bill with tax
+	    the last bill of a supplier without tax   if the demo has a Tax Category for them
 	"""
 	unregistered = ctx.run.params.get("registration") == "unregistered"
 	checks = []
 	for doctype, tax in (
 		("Sales Invoice", ["=" if unregistered else ">", 0]),
 		("Purchase Invoice", [">", 0]),
-		*([("Purchase Invoice", ["=", 0])] if unregistered else []),
+		*([("Purchase Invoice", ["=", 0])] if ctx.run.params.get("no_tax_category") else []),
 	):
 		filters = {"company": ctx.company, "docstatus": 1, "is_return": 0, "total_taxes_and_charges": tax}
 		name = frappe.db.get_value(doctype, filters, order_by="posting_date desc, name desc")
